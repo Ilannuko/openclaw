@@ -1,0 +1,288 @@
+# ============================================================================
+# OpenClaw — Secure Docker Compose Deployment
+# Architecture: dual-network isolation with forward proxy
+# Target: Windows Docker Desktop + WSL2
+# ============================================================================
+
+x-openclaw-base: &openclaw-base
+  image: ${OPENCLAW_IMAGE:-openclaw-agent:local}
+  restart: unless-stopped
+  init: true
+  read_only: true
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  tmpfs:
+    - /tmp:noexec,nosuid,size=64m
+  environment: &openclaw-env
+    HOME: /home/node
+    NODE_ENV: production
+    OPENCLAW_GATEWAY_TOKEN: ${OPENCLAW_GATEWAY_TOKEN}
+    ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+    OPENAI_API_KEY: ${OPENAI_API_KEY}
+    OPENCLAW_CONFIG_PATH: /etc/openclaw/openclaw.json
+    QDRANT_URL: http://qdrant:6333
+    HTTP_PROXY: http://web_proxy:3128
+    HTTPS_PROXY: http://web_proxy:3128
+    NO_PROXY: qdrant,openclaw_ceo,openclaw_svp_legal,openclaw_svp_research,openclaw_svp_invest,openclaw_worker_1,openclaw_worker_2,openclaw_worker_3,localhost,127.0.0.1
+  volumes:
+    - ./configs/openclaw.json:/etc/openclaw/openclaw.json:ro
+    - openclaw_data:/app/data
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+  deploy:
+    resources:
+      limits:
+        cpus: "${AGENT_CPU_LIMIT:-1.0}"
+        memory: "${AGENT_MEM_LIMIT:-512M}"
+      reservations:
+        memory: "128M"
+
+# ============================================================================
+# Services
+# ============================================================================
+services:
+
+  # --------------------------------------------------------------------------
+  # Qdrant — vector memory store (internal only, no internet)
+  # --------------------------------------------------------------------------
+  qdrant:
+    image: qdrant/qdrant:v1.13.2
+    container_name: openclaw_qdrant
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:noexec,nosuid,size=64m
+    volumes:
+      - qdrant_storage:/qdrant/storage
+    networks:
+      - openclaw_internal
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:6333/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: "1G"
+        reservations:
+          memory: "256M"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # --------------------------------------------------------------------------
+  # web_proxy — Squid forward proxy (bridges internal ↔ egress)
+  # --------------------------------------------------------------------------
+  web_proxy:
+    image: ubuntu/squid:6.6-24.04_edge
+    container_name: openclaw_web_proxy
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    tmpfs:
+      - /tmp:noexec,nosuid,size=64m
+      - /var/run:size=8m
+      - /var/spool/squid:size=256m
+      - /var/log/squid:size=64m
+    volumes:
+      - ./configs/squid.conf:/etc/squid/squid.conf:ro
+    networks:
+      - openclaw_internal
+      - openclaw_egress
+    healthcheck:
+      test: ["CMD-SHELL", "squidclient -h 127.0.0.1 -p 3128 mgr:info 2>&1 | grep -q 'HTTP/1' || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: "256M"
+        reservations:
+          memory: "64M"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # --------------------------------------------------------------------------
+  # CEO agent
+  # --------------------------------------------------------------------------
+  openclaw_ceo:
+    <<: *openclaw-base
+    container_name: openclaw_ceo
+    hostname: openclaw_ceo
+    environment:
+      <<: *openclaw-env
+      OPENCLAW_AGENT_ROLE: ceo
+    networks:
+      - openclaw_internal
+    depends_on:
+      qdrant:
+        condition: service_healthy
+      web_proxy:
+        condition: service_healthy
+    ports:
+      - "${CEO_GATEWAY_PORT:-18789}:18789"
+    command: ["node", "openclaw.mjs", "gateway", "--allow-unconfigured", "--bind", "lan", "--port", "18789"]
+
+  # --------------------------------------------------------------------------
+  # SVP Legal
+  # --------------------------------------------------------------------------
+  openclaw_svp_legal:
+    <<: *openclaw-base
+    container_name: openclaw_svp_legal
+    hostname: openclaw_svp_legal
+    environment:
+      <<: *openclaw-env
+      OPENCLAW_AGENT_ROLE: svp_legal
+    networks:
+      - openclaw_internal
+    depends_on:
+      qdrant:
+        condition: service_healthy
+      web_proxy:
+        condition: service_healthy
+    command: ["node", "openclaw.mjs", "gateway", "--allow-unconfigured", "--bind", "lan", "--port", "18789"]
+
+  # --------------------------------------------------------------------------
+  # SVP Research
+  # --------------------------------------------------------------------------
+  openclaw_svp_research:
+    <<: *openclaw-base
+    container_name: openclaw_svp_research
+    hostname: openclaw_svp_research
+    environment:
+      <<: *openclaw-env
+      OPENCLAW_AGENT_ROLE: svp_research
+    networks:
+      - openclaw_internal
+    depends_on:
+      qdrant:
+        condition: service_healthy
+      web_proxy:
+        condition: service_healthy
+    command: ["node", "openclaw.mjs", "gateway", "--allow-unconfigured", "--bind", "lan", "--port", "18789"]
+
+  # --------------------------------------------------------------------------
+  # SVP Investment
+  # --------------------------------------------------------------------------
+  openclaw_svp_invest:
+    <<: *openclaw-base
+    container_name: openclaw_svp_invest
+    hostname: openclaw_svp_invest
+    environment:
+      <<: *openclaw-env
+      OPENCLAW_AGENT_ROLE: svp_invest
+    networks:
+      - openclaw_internal
+    depends_on:
+      qdrant:
+        condition: service_healthy
+      web_proxy:
+        condition: service_healthy
+    command: ["node", "openclaw.mjs", "gateway", "--allow-unconfigured", "--bind", "lan", "--port", "18789"]
+
+  # --------------------------------------------------------------------------
+  # Workers 1–3
+  # --------------------------------------------------------------------------
+  openclaw_worker_1:
+    <<: *openclaw-base
+    container_name: openclaw_worker_1
+    hostname: openclaw_worker_1
+    environment:
+      <<: *openclaw-env
+      OPENCLAW_AGENT_ROLE: worker
+      OPENCLAW_WORKER_ID: "1"
+    networks:
+      - openclaw_internal
+    depends_on:
+      qdrant:
+        condition: service_healthy
+      web_proxy:
+        condition: service_healthy
+    command: ["node", "openclaw.mjs", "gateway", "--allow-unconfigured", "--bind", "lan", "--port", "18789"]
+
+  openclaw_worker_2:
+    <<: *openclaw-base
+    container_name: openclaw_worker_2
+    hostname: openclaw_worker_2
+    environment:
+      <<: *openclaw-env
+      OPENCLAW_AGENT_ROLE: worker
+      OPENCLAW_WORKER_ID: "2"
+    networks:
+      - openclaw_internal
+    depends_on:
+      qdrant:
+        condition: service_healthy
+      web_proxy:
+        condition: service_healthy
+    command: ["node", "openclaw.mjs", "gateway", "--allow-unconfigured", "--bind", "lan", "--port", "18789"]
+
+  openclaw_worker_3:
+    <<: *openclaw-base
+    container_name: openclaw_worker_3
+    hostname: openclaw_worker_3
+    environment:
+      <<: *openclaw-env
+      OPENCLAW_AGENT_ROLE: worker
+      OPENCLAW_WORKER_ID: "3"
+    networks:
+      - openclaw_internal
+    depends_on:
+      qdrant:
+        condition: service_healthy
+      web_proxy:
+        condition: service_healthy
+    command: ["node", "openclaw.mjs", "gateway", "--allow-unconfigured", "--bind", "lan", "--port", "18789"]
+
+# ============================================================================
+# Networks
+# ============================================================================
+networks:
+  # Internal-only network — no route to the host/internet
+  openclaw_internal:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
+
+  # Egress network — provides internet access (only web_proxy connects here)
+  openclaw_egress:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.1.0/24
+
+# ============================================================================
+# Volumes
+# ============================================================================
+volumes:
+  qdrant_storage:
+    driver: local
+  openclaw_data:
+    driver: local

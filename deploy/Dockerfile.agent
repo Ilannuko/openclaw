@@ -1,0 +1,66 @@
+# OpenClaw Agent — hardened multi-stage build
+# ──────────────────────────────────────────────
+# Stage 1: build
+# Stage 2: production (minimal attack surface)
+
+# ── Build stage ──────────────────────────────
+FROM node:22-bookworm-slim AS builder
+
+RUN corepack enable
+
+WORKDIR /build
+
+# Copy dependency manifests first (layer cache)
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
+COPY ui/package.json ./ui/package.json
+COPY patches ./patches
+COPY scripts ./scripts
+
+RUN pnpm install --frozen-lockfile
+
+# Copy source and build
+COPY . .
+RUN pnpm build && pnpm ui:build
+
+# Remove dev dependencies to shrink production image
+RUN pnpm prune --prod
+
+# ── Production stage ─────────────────────────
+FROM node:22-bookworm-slim AS production
+
+# Metadata
+LABEL org.opencontainers.image.title="openclaw-agent" \
+      org.opencontainers.image.description="OpenClaw secure agent container" \
+      org.opencontainers.image.vendor="OpenClaw" \
+      org.opencontainers.image.version="1.0.0"
+
+# Install tini for proper PID 1 handling, then clean up
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tini curl \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
+
+WORKDIR /app
+
+# Copy built artefacts from builder (only production deps)
+COPY --from=builder --chown=node:node /build/dist ./dist
+COPY --from=builder --chown=node:node /build/node_modules ./node_modules
+COPY --from=builder --chown=node:node /build/package.json ./package.json
+COPY --from=builder --chown=node:node /build/openclaw.mjs ./openclaw.mjs
+COPY --from=builder --chown=node:node /build/ui/dist ./ui/dist
+
+# Create writable directories the app needs at runtime
+RUN mkdir -p /home/node/.openclaw /app/data \
+    && chown -R node:node /home/node/.openclaw /app/data
+
+ENV NODE_ENV=production
+
+# Drop to non-root
+USER node
+
+# Health-check (lightweight; uses curl already installed above)
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD curl -sf http://127.0.0.1:18789/health || exit 1
+
+ENTRYPOINT ["tini", "--"]
+CMD ["node", "openclaw.mjs", "gateway", "--allow-unconfigured"]

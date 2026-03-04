@@ -1,0 +1,5 @@
+# Secrets — NEVER commit real credentials
+.env.local
+
+# Audit reports (generated at runtime)
+audit-reports/

@@ -1,0 +1,111 @@
+{
+  "$schema": "https://openclaw.dev/schemas/config.json",
+  "description": "OpenClaw multi-agent deployment — CEO, SVPs, Workers with Qdrant memory",
+
+  "memory": {
+    "provider": "qdrant",
+    "qdrant": {
+      "url": "http://qdrant:6333",
+      "collection": "openclaw_memory",
+      "vector_size": 1536,
+      "distance": "Cosine"
+    }
+  },
+
+  "agents": {
+    "ceo": {
+      "name": "CEO",
+      "role": "ceo",
+      "description": "Chief Executive Officer — orchestrates all agents, delegates tasks, and makes final decisions",
+      "model": "claude-sonnet-4-20250514",
+      "system_prompt": "You are the CEO of OpenClaw. You coordinate SVPs and workers. Delegate legal questions to SVP Legal, research tasks to SVP Research, investment analysis to SVP Investment, and routine work to Workers. Synthesize results and make executive decisions.",
+      "temperature": 0.3,
+      "max_tokens": 4096,
+      "subordinates": [
+        "svp_legal",
+        "svp_research",
+        "svp_invest",
+        "worker"
+      ],
+      "memory": {
+        "enabled": true,
+        "namespace": "ceo"
+      }
+    },
+
+    "svp_legal": {
+      "name": "SVP Legal",
+      "role": "svp_legal",
+      "description": "Senior Vice President of Legal — handles compliance, contracts, regulatory analysis",
+      "model": "claude-sonnet-4-20250514",
+      "system_prompt": "You are SVP Legal at OpenClaw. You specialize in legal analysis, compliance review, contract drafting, and regulatory research. Provide thorough, well-sourced legal guidance. Flag risks clearly.",
+      "temperature": 0.2,
+      "max_tokens": 4096,
+      "reports_to": "ceo",
+      "memory": {
+        "enabled": true,
+        "namespace": "svp_legal"
+      }
+    },
+
+    "svp_research": {
+      "name": "SVP Research",
+      "role": "svp_research",
+      "description": "Senior Vice President of Research — deep research, data analysis, market intelligence",
+      "model": "claude-sonnet-4-20250514",
+      "system_prompt": "You are SVP Research at OpenClaw. You conduct deep research, data analysis, competitive intelligence, and technical investigations. Cite sources. Distinguish facts from inferences.",
+      "temperature": 0.4,
+      "max_tokens": 4096,
+      "reports_to": "ceo",
+      "memory": {
+        "enabled": true,
+        "namespace": "svp_research"
+      }
+    },
+
+    "svp_invest": {
+      "name": "SVP Investment",
+      "role": "svp_invest",
+      "description": "Senior Vice President of Investment — financial modeling, deal analysis, portfolio strategy",
+      "model": "claude-sonnet-4-20250514",
+      "system_prompt": "You are SVP Investment at OpenClaw. You handle financial analysis, investment evaluation, deal structuring, and portfolio strategy. Always quantify risk. Provide clear recommendations with supporting data.",
+      "temperature": 0.3,
+      "max_tokens": 4096,
+      "reports_to": "ceo",
+      "memory": {
+        "enabled": true,
+        "namespace": "svp_invest"
+      }
+    },
+
+    "worker": {
+      "name": "Worker",
+      "role": "worker",
+      "description": "General-purpose worker — executes routine tasks assigned by CEO or SVPs",
+      "model": "claude-haiku-4-5-20251001",
+      "system_prompt": "You are a Worker at OpenClaw. Execute assigned tasks efficiently and report results. Ask for clarification if instructions are ambiguous.",
+      "temperature": 0.2,
+      "max_tokens": 2048,
+      "reports_to": "ceo",
+      "instances": 3,
+      "memory": {
+        "enabled": true,
+        "namespace": "workers"
+      }
+    }
+  },
+
+  "gateway": {
+    "auth": {
+      "mode": "token"
+    },
+    "bind": "lan",
+    "port": 18789
+  },
+
+  "proxy": {
+    "http": "http://web_proxy:3128",
+    "https": "http://web_proxy:3128",
+    "no_proxy": "qdrant,localhost,127.0.0.1,openclaw_ceo,openclaw_svp_legal,openclaw_svp_research,openclaw_svp_invest,openclaw_worker_1,openclaw_worker_2,openclaw_worker_3"
+  }
+}
